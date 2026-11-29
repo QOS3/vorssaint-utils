@@ -38,7 +38,11 @@ enum RecorderFastGIFExportTests {
             .appendingPathComponent("recorder-fast-gif-export-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        #if arch(arm64)
         print("fast GIF export: Metal device \(MTLCreateSystemDefaultDevice() == nil ? "absent, fallback encoder" : "present")")
+        #else
+        print("fast GIF export: Metal fast path disabled on x86_64, using fallback encoder")
+        #endif
         eligibility(suite)
         try await variableFrameRate(suite, folder: folder)
         try await editedTimeline(suite, folder: folder)
@@ -385,6 +389,7 @@ enum RecorderFastGIFExportTests {
                                  "\(name) preserves the left panel and fills the right at \(percent)%, cut \(cut)")
                 }
                 let data = try Data(contentsOf: gif)
+                #if arch(arm64)
                 if name == "sdr", percent == 100, MTLCreateSystemDefaultDevice() != nil {
                     let chunk = try RecorderGIFWriter.chunk(from: data)
                     let first = chunk.frames.first
@@ -394,6 +399,7 @@ enum RecorderFastGIFExportTests {
                             && chunk.screen.first.map { $0 & 0x70 == 0 } == true,
                                  "an ordinary opaque export actually uses the indexed Metal/cgif writer")
                 }
+                #endif
                 suite.expect(RecorderGIFClipboard.publish(fileURL: gif, to: pasteboard)
                     && pasteboard.data(forType: RecorderGIFClipboard.pasteboardType) == data
                     && pasteboard.string(forType: .fileURL) == gif.absoluteString,

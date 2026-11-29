@@ -215,6 +215,13 @@ final class RecorderFastGIFWriter {
         let mapping: MTLComputePipelineState
 
         private init?() {
+            // The Metal fast path compiles a shader library at runtime. On Intel runners/CI the default
+            // Metal device can exist without a usable target architecture, and makeLibrary(source:)
+            // aborts in MTLLoader instead of throwing. The CPU GIF encoder is still available, so the
+            // fast path is Apple Silicon only rather than crashing the whole test process.
+            #if arch(x86_64)
+            return nil
+            #else
             guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
                   let library = try? device.makeLibrary(source: Self.source, options: nil),
                   let lookup = library.makeFunction(name: "make_lookup"),
@@ -227,6 +234,7 @@ final class RecorderFastGIFWriter {
             context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
             self.lookup = lookupPipeline
             self.mapping = mappingPipeline
+            #endif
         }
 
         private static let source = """

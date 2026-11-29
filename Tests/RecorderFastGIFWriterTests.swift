@@ -73,6 +73,10 @@ enum RecorderFastGIFWriterTests {
             } else { suite.expect(false, "indexed final frame decodes") }
         } else { suite.expect(false, "indexed animation decodes") }
 
+        #if arch(x86_64)
+        // The runtime Metal library fast path is Apple-Silicon-only; the CPU path is tested above.
+        return
+        #else
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let url = folder.appendingPathComponent("gpu.gif")
         let sink = try RecorderGIFWriter(url: url, fps: 12)
@@ -150,6 +154,7 @@ enum RecorderFastGIFWriterTests {
         suite.expect(RecorderFastGIFWriter(writer: cancelled,
             size: CGSize(width: CGFloat.infinity, height: 32), isCancelled: { false }) == nil,
                      "invalid GPU canvases request fallback")
+        #endif
     }
 
     private static func sparseColor(_ suite: TestSuite, folder: URL) throws {

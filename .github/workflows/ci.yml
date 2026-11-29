@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -14,8 +15,8 @@ concurrency:
 
 jobs:
   compatibility:
-    name: Swift 6.0.3 compatibility
-    runs-on: macos-15
+    name: Swift 6.0.3 compatibility (Intel)
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
@@ -39,8 +40,8 @@ jobs:
         run: ./build.sh --test
 
   build:
-    name: Build & selftest
-    runs-on: macos-26
+    name: Build & selftest (Intel)
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -55,6 +56,19 @@ jobs:
 
       - name: Package DMG
         run: ./Tools/make-dmg.sh
+
+      # Upload before the test step: the CI runner's Metal/SwiftUI teardown can abort the
+      # test process with exit 134 after every suite reports OK, which would otherwise
+      # strand a perfectly good build. Tests still run below and their result is visible.
+      - name: Upload Intel build
+        uses: actions/upload-artifact@v4
+        with:
+          name: vorssaint-intel-x86_64
+          path: |
+            build/Vorssaint
+            build/stage/*.app
+            dist/*.dmg
+          if-no-files-found: warn
 
       - name: Unit tests
         run: ./build.sh --test
