@@ -958,6 +958,12 @@ enum DefaultsKey {
     static let notchDisplay = "notchDisplay"
     // How the island looks on a display without a camera housing.
     static let notchSilhouette = "notchSilhouette"
+    // A simulated cutout for Intel/Hackintosh displays macOS reports as flat.
+    // Purely app-level geometry; no camera is claimed to any other app.
+    static let notchFakeNotch = "notchFakeNotch"
+    static let notchFakeNotchWidth = "notchFakeNotchWidth"
+    static let notchAlwaysVisible = "notchAlwaysVisible"
+    static let notchReserveMenuBarSpace = "notchReserveMenuBarSpace"
     // The capsule's size and place, fitted by hand on such a display.
     static let notchCapsuleFitWidth = "notchCapsuleFitWidth"
     static let notchCapsuleFitHeight = "notchCapsuleFitHeight"
@@ -1577,6 +1583,10 @@ enum Defaults {
         DefaultsKey.notchEnabled: false,
         DefaultsKey.notchDisplay: NotchDisplay.automatic.rawValue,
         DefaultsKey.notchSilhouette: NotchSilhouette.capsule.rawValue,
+        DefaultsKey.notchFakeNotch: false,
+        DefaultsKey.notchFakeNotchWidth: 180.0,
+        DefaultsKey.notchAlwaysVisible: true,
+        DefaultsKey.notchReserveMenuBarSpace: false,
         DefaultsKey.notchCapsuleFitWidth: 0.0,
         DefaultsKey.notchCapsuleFitHeight: 0.0,
         DefaultsKey.notchCapsuleFitDrop: 0.0,
@@ -2088,6 +2098,14 @@ enum Defaults {
         migrateSwitcherPreviewExcludedApps(in: defaults)
         migrateNotchWatchAvailability(in: defaults)
         defaults.register(defaults: registeredDefaults)
+        #if VORSSAINT_DEVELOPMENT
+        // `--fake-notch` turns the simulation on for one launch by overriding
+        // the registered default only: nothing is written to user preferences,
+        // and the Settings toggle still restores stock behaviour.
+        if CommandLine.arguments.contains("--fake-notch") {
+            defaults.register(defaults: [DefaultsKey.notchFakeNotch: true])
+        }
+        #endif
         defaults.register(defaults: AppFeature.availabilityDefaults)
         activateBetaChannelIfRunningBeta(in: defaults)
         installCompanionForBetaCommandBar(in: defaults)

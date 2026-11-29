@@ -4,6 +4,26 @@
 import Foundation
 import IOKit
 
+/// Identity of one sensor as addressed by a transport. SMC keys are one
+/// implementation; an EC or VirtualSMC key is another. Only `name` is part of
+/// the shared contract — size, type and encoding stay with the transport.
+protocol SensorKey {
+    var name: String { get }
+}
+
+/// Read/write transport used by the monitor, the power sampler and fan control.
+/// `SMCClient` is the default implementation; every reading is fail-closed, so
+/// a key that is absent or unreadable simply has no value.
+protocol SensorClient<SensorKeyType>: AnyObject {
+    associatedtype SensorKeyType: SensorKey
+    func keys(where filter: (String) -> Bool) -> [SensorKeyType]
+    func key(named name: String) -> SensorKeyType?
+    func readValue(_ key: SensorKeyType) -> Double?
+    func readBytes(_ key: SensorKeyType) -> [UInt8]?
+    func writeValue(_ value: Double, to key: SensorKeyType) throws
+    func writeBytes(_ bytes: [UInt8], to key: SensorKeyType) throws
+}
+
 /// Minimal client for the System Management Controller (AppleSMC). It reads
 /// sensors and allows narrowly scoped writes through the SMCParamStruct ABI.
 final class SMCClient {
@@ -30,6 +50,8 @@ final class SMCClient {
     private static let cmdKeyFromIndex: UInt8 = 8
     private static let cmdKeyInfo: UInt8 = 9
 
+    /// The Apple implementation stays the default delegate of `SensorClient`.
+    /// Conformance adds no behaviour: the ABI below is unchanged.
     init?() {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
         guard service != 0 else { return nil }
@@ -161,6 +183,12 @@ final class SMCClient {
                      UInt8((v >> 8) & 0xff), UInt8(v & 0xff)]
         return String(bytes: chars, encoding: .ascii) ?? "????"
     }
+}
+
+extension SMCClient.Key: SensorKey {}
+
+extension SMCClient: SensorClient {
+    typealias SensorKeyType = SMCClient.Key
 }
 
 /// Wire format of the AppleSMC user client (fixed 80-byte layout).

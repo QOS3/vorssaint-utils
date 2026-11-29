@@ -3,6 +3,34 @@
 
 import Foundation
 
+/// Battery state in the shape `PowerReading` already consumes. A provider
+/// answers only what its hardware really reports: an absent battery is
+/// `batteryInstalled == false`, and an unknown field is `nil`. No provider may
+/// synthesize a charge, current or time estimate.
+protocol BatteryProviding: AnyObject {
+    var batteryInstalled: Bool { get }
+    func batteryStateProperties() -> [String: Any]?
+    func estimatedTimeRemaining() -> TimeInterval?
+}
+
+extension BatteryProviding {
+    var batteryInstalled: Bool { false }
+    func batteryStateProperties() -> [String: Any]? { nil }
+    func estimatedTimeRemaining() -> TimeInterval? { nil }
+}
+
+/// The exact battery-health percentage, or nil when no source has reported it.
+/// A cached ratio is a fallback in `PowerSampler`, never a provider answer.
+protocol MaxCapacityProviding: AnyObject {
+    var percent: Int? { get }
+    func refreshIfStale()
+}
+
+extension MaxCapacityProviding {
+    /// A provider with no slow source has nothing to refresh.
+    func refreshIfStale() {}
+}
+
 /// Reads the battery "Maximum Capacity" percentage exactly as macOS System
 /// Information shows it. On Apple Silicon that figure is a smoothed value Apple
 /// computes, not a raw capacity ratio, so dividing IORegistry capacities never
@@ -24,6 +52,10 @@ final class MaxCapacityProbe {
     private let interval: TimeInterval = 1800   // 30 minutes is plenty for battery health
 
     private init() {}
+
+    /// The system_profiler reader remains the default delegate. Another host
+    /// can supply its own real health source without changing this class.
+    /// Conformance adds no behaviour.
 
     /// The macOS-reported maximum capacity (1...100), or nil if not yet known or
     /// unavailable. Thread-safe.
@@ -134,3 +166,5 @@ final class MaxCapacityProbe {
         return value
     }
 }
+
+extension MaxCapacityProbe: MaxCapacityProviding {}

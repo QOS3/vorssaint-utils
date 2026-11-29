@@ -96,6 +96,15 @@ struct NotchStrings {
     let translucentBackground: String
     let translucentBackgroundHint: String
     let translucentBackgroundGlassHint: String
+    // Fake-notch settings. Default values keep the other locales compiling
+    // with English copy until they are translated; see the TODO at enUS.
+    var fakeNotch: String = "Simulate a notch"
+    var fakeNotchHint: String = "Draws a cutout at the top of the built-in display even when macOS reports no camera housing."
+    var fakeNotchAlwaysVisible: String = "Keep the cutout visible when idle"
+    var fakeNotchAlwaysVisibleHint: String = "Shows the black cutout at rest, as a physical notch does."
+    var fakeNotchReserveMenuBar: String = "Leave room for menu bar items"
+    var fakeNotchReserveMenuBarHint: String = "Measures status items and narrows the island instead of covering them. Off by default: a clean reservation is not provable on every display."
+    var fakeNotchWidth: String = "Simulated notch width"
 }
 
 extension FeatureStrings {
@@ -213,8 +222,20 @@ extension NotchStrings {
         quickAccessRight: "Right",
         translucentBackground: "Translucent background",
         translucentBackgroundHint: "When open, Dynamic Island blurs what is behind it with the system’s own material.",
-        translucentBackgroundGlassHint: "Liquid Glass is on, so Dynamic Island uses it instead."
+        translucentBackgroundGlassHint: "Liquid Glass is on, so Dynamic Island uses it instead.",
+        fakeNotch: "Simulate a notch",
+        fakeNotchHint: "Draws a cutout at the top of the built-in display even when macOS reports no camera housing.",
+        fakeNotchAlwaysVisible: "Keep the cutout visible when idle",
+        fakeNotchAlwaysVisibleHint: "Shows the black cutout at rest, as a physical notch does.",
+        fakeNotchReserveMenuBar: "Leave room for menu bar items",
+        fakeNotchReserveMenuBarHint: "Measures status items and narrows the island instead of covering them. Off by default: a clean reservation is not provable on every display.",
+        fakeNotchWidth: "Simulated notch width"
     )
+
+    // TODO(localization): the fake-notch strings added above are set only in
+    // enUS. Every other locale currently inherits the English defaults from
+    // the struct; translate them in each NotchStrings initializer before the
+    // fake-notch settings ship in a release. No provider code hard-codes copy.
 
     static let ptBR = NotchStrings(
         title: "Dynamic Island",

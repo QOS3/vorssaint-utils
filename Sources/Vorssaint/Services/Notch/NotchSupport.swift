@@ -120,6 +120,12 @@ enum NotchSilhouette: String, CaseIterable {
     static func current(in defaults: UserDefaults = .standard) -> NotchSilhouette {
         NotchSilhouette(rawValue: defaults.string(forKey: DefaultsKey.notchSilhouette) ?? "") ?? .capsule
     }
+
+    /// Fake mode always draws a cutout; the real-Mac capsule default is left
+    /// untouched. Geometry providers share this one silhouette policy.
+    static func effective(in defaults: UserDefaults = .standard) -> NotchSilhouette {
+        defaults.bool(forKey: DefaultsKey.notchFakeNotch) ? .notch : current(in: defaults)
+    }
 }
 
 enum NotchSize: String, CaseIterable {
@@ -2836,6 +2842,120 @@ struct NotchGeometry: Equatable {
         // Match the flipped native view: the top edge belongs to the island.
         return CGRect(origin: .zero, size: size).contains(
             CGPoint(x: point.x - frame.minX, y: frame.maxY - point.y))
+    }
+}
+
+// MARK: - Geometry providers
+
+/// A display described by values only, so a provider can be exercised in host
+/// tests without a screen, a camera or an app window.
+struct NotchDisplayGeometryInput: Equatable {
+    let frame: CGRect
+    let safeAreaTop: CGFloat
+    let auxiliaryTopLeft: CGRect?
+    let auxiliaryTopRight: CGRect?
+    let menuBarHeight: CGFloat
+    let backingScaleFactor: CGFloat
+    let builtIn: Bool
+    let displayID: CGDirectDisplayID
+}
+
+/// Supplies the island's geometry before its menus are measured. The AppKit
+/// implementation is the default; a synthesized cutout is chosen only by the
+/// fake-notch preference, so a real Mac keeps exactly the geometry it has.
+protocol NotchGeometryProviding {
+    /// Whether this provider draws a cutout macOS does not report.
+    var simulatesCutout: Bool { get }
+    func geometry(for input: NotchDisplayGeometryInput, defaults: UserDefaults) -> NotchGeometry
+}
+
+/// The current AppKit-derived geometry, kept as the default delegate.
+struct DefaultNotchGeometryProvider: NotchGeometryProviding {
+    var simulatesCutout: Bool { false }
+
+    func geometry(for input: NotchDisplayGeometryInput, defaults: UserDefaults = .standard) -> NotchGeometry {
+        let cameraWidth: CGFloat
+        if let left = input.auxiliaryTopLeft, let right = input.auxiliaryTopRight {
+            cameraWidth = max(0, right.minX - left.maxX)
+        } else { cameraWidth = 0 }
+        return NotchGeometry(screen: input.frame, safeAreaTop: input.safeAreaTop,
+                             cameraWidth: cameraWidth, physicalCameraX: input.auxiliaryTopLeft?.maxX,
+                             layout: NotchSize(rawValue: defaults.string(forKey: DefaultsKey.notchSize) ?? "") ?? .spacious,
+                             menuBarHeight: input.menuBarHeight,
+                             customWidth: defaults.double(forKey: DefaultsKey.notchCustomWidth),
+                             customHeight: defaults.double(forKey: DefaultsKey.notchCustomHeight),
+                             cameraFit: NotchCameraFit.current(in: defaults),
+                             silhouette: NotchSilhouette.effective(in: defaults),
+                             capsuleFit: NotchCapsuleFit.current(in: defaults),
+                             hideMenuBarGap: defaults.bool(forKey: DefaultsKey.notchHideMenuBarGap),
+                             outline: defaults.bool(forKey: DefaultsKey.notchOutlineEnabled),
+                             barEdge: 1 / max(1, input.backingScaleFactor))
+    }
+}
+
+/// Synthesizes a top-centre cutout for the built-in display of a machine whose
+/// macOS reports no safe area. This is app-level geometry only: no camera is
+/// reported to other apps and no system setting is changed. Every other
+/// display falls back to the AppKit provider, so only the built-in panel gets
+/// a cutout.
+struct HackintoshNotchGeometryProvider: NotchGeometryProviding {
+    /// Width used when the preference is absent, zero or out of range.
+    static let defaultCameraWidth: CGFloat = 180
+    static let cameraWidthRange: ClosedRange<Double> = 60...320
+
+    var simulatesCutout: Bool { true }
+
+    func geometry(for input: NotchDisplayGeometryInput, defaults: UserDefaults = .standard) -> NotchGeometry {
+        guard input.builtIn else { return DefaultNotchGeometryProvider().geometry(for: input, defaults: defaults) }
+        let saved = defaults.double(forKey: DefaultsKey.notchFakeNotchWidth)
+        let width = saved.isFinite && saved > 0
+            ? CGFloat(NotchSize.clamped(Double(saved), to: Self.cameraWidthRange,
+                                        fallback: Double(Self.defaultCameraWidth)))
+            : Self.defaultCameraWidth
+        // The island's own menu-bar height becomes the cutout's safe area. It
+        // does not reserve space in the real menu bar: overlap is a separate
+        // policy, off by default until a clean reservation can be proven.
+        let bar = input.menuBarHeight.isFinite ? min(64, max(16, input.menuBarHeight)) : 24
+        return NotchGeometry(screen: input.frame, safeAreaTop: bar, cameraWidth: width,
+                             physicalCameraX: input.frame.midX - width / 2,
+                             layout: NotchSize(rawValue: defaults.string(forKey: DefaultsKey.notchSize) ?? "") ?? .spacious,
+                             menuBarHeight: bar,
+                             customWidth: defaults.double(forKey: DefaultsKey.notchCustomWidth),
+                             customHeight: defaults.double(forKey: DefaultsKey.notchCustomHeight),
+                             cameraFit: NotchCameraFit.current(in: defaults),
+                             silhouette: .notch,
+                             capsuleFit: NotchCapsuleFit.current(in: defaults),
+                             hideMenuBarGap: defaults.bool(forKey: DefaultsKey.notchHideMenuBarGap),
+                             outline: defaults.bool(forKey: DefaultsKey.notchOutlineEnabled),
+                             barEdge: 1 / max(1, input.backingScaleFactor))
+    }
+}
+
+/// Rest visibility and menu-bar overlap as pure functions, so host tests can
+/// check them from geometry values alone, with no display or hardware.
+enum NotchFakeNotchPolicy {
+    /// A real camera keeps the island at rest exactly as before. A simulated
+    /// cutout does so only while `alwaysVisible` is on; turning it off restores
+    /// the stock behaviour of a display without a camera housing. A cutout that
+    /// yields to full screen still yields, whatever the always-visible choice.
+    static func keepsAtRest(geometry: NotchGeometry, simulatesCutout: Bool,
+                            alwaysVisible: Bool, hiddenAtRestInFullscreen: Bool, isOpen: Bool) -> Bool {
+        if isOpen { return true }
+        if hiddenAtRestInFullscreen { return false }
+        // A simulated cutout follows its own always-visible switch, even when
+        // menu measurement has left it some side room, so turning it off really
+        // restores the stock behaviour of a display without a camera housing.
+        if simulatesCutout { return alwaysVisible && geometry.isNotched }
+        if geometry.compactSideRoom != nil { return true }
+        return geometry.isNotched
+    }
+
+    /// Overlay is the default: a fake cutout over a non-camera menu bar has no
+    /// provably clean reservation. Reserving is opt-in and means measuring the
+    /// status items and leaving room instead of covering them. Stock Macs keep
+    /// the existing cover-menus preference.
+    static func reservesMenuBarRoom(simulatesCutout: Bool, reserve: Bool, coversMenus: Bool) -> Bool {
+        simulatesCutout && reserve ? true : !coversMenus
     }
 }
 

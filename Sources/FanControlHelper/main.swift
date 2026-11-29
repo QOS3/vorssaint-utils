@@ -84,7 +84,7 @@ private final class FanControlController {
     private let log = Logger(subsystem: FanControlIdentifiers.helperID, category: "FanControl")
     private let queue = DispatchQueue(label: "com.vorssaint.fan-control.helper")
     private let ownership = FanControlOwnership()
-    private var hardware: FanControlHardware?
+    private var hardware: (any FanHardware)?
     private var owner: UUID?
     private var unregisterSession: UUID?
     private var isCooling = false
@@ -332,7 +332,7 @@ private final class FanControlController {
     }
 
     private func requestedLevel(for configuration: FanControlConfiguration,
-                                hardware: FanControlHardware,
+                                hardware: any FanHardware,
                                 previousLevel: Int? = nil) -> Int? {
         switch configuration.mode {
         case .system:

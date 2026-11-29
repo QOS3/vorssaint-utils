@@ -11,6 +11,29 @@ enum FanControlHardwareError: Error {
     case unsafeControlState
 }
 
+/// The surface Fan Control's policy and helper need, independent of which
+/// transport drives the fans. `FanControlHardware` remains the default
+/// delegate. Capability is opt-in so a host with no drivable fans reports
+/// "unavailable" instead of hiding the feature or claiming control.
+protocol FanHardware: AnyObject {
+    var canControlFans: Bool { get }
+    func readOnlySnapshot() throws -> FanControlSnapshot
+    func telemetrySnapshot() throws -> FanControlSnapshot
+    func startCooling(level: Int) throws -> [FanControlFanReading]
+    func holdCooling(level: Int) throws
+    func updateCooling(level: Int) throws -> [FanControlFanReading]
+    func validateAutomaticControl() throws
+    func restoreAutomatic() -> Bool
+    func snapshot(isCooling: Bool, endsAt: Date?, stopReason: FanControlStopReason?,
+                  coolingLevel: Int?, configuration: FanControlConfiguration?) throws -> FanControlSnapshot
+    func coolingIsIntact() -> Bool
+    func readTemperatures() -> FanControlTemperatureSample
+}
+
+extension FanHardware {
+    var canControlFans: Bool { false }
+}
+
 /// The only SMC write policy used by Fan Control. It discovers the keys the
 /// hardware actually exposes, accepts only sane reported bounds, and writes
 /// only a validated cooling level or automatic mode. There is no arbitrary key
@@ -37,7 +60,7 @@ final class FanControlHardware {
         let gpu: [SMCClient.Key]
     }
 
-    private let client: SMCClient
+    private let client: any SensorClient<SMCClient.Key>
     private var controlledFans: [Fan]?
     private var telemetryFans: [TelemetryFan]?
     private var cachedForceTestKey: SMCClient.Key?
@@ -46,9 +69,15 @@ final class FanControlHardware {
     private var temperatureKeys: TemperatureKeys?
     private let temperaturePlatform = TemperatureSensorSelector.currentPlatform()
 
-    init?() {
-        guard let client = SMCClient() else { return nil }
-        self.client = client
+    /// The Apple SMC client is the default delegate; another host injects its
+    /// own transport here without changing the control policy.
+    init?(client: (any SensorClient<SMCClient.Key>)? = nil) {
+        if let client {
+            self.client = client
+            return
+        }
+        guard let smc = SMCClient() else { return nil }
+        self.client = smc
     }
 
     func readOnlySnapshot() throws -> FanControlSnapshot {
@@ -482,4 +511,10 @@ final class FanControlHardware {
         guard let hardware = FanControlHardware() else { return false }
         return (try? hardware.discoverControlledFans())?.isEmpty == false
     }()
+}
+
+extension FanControlHardware: FanHardware {
+    /// Capability is read from the same discovery the control path uses, so a
+    /// reported fan without writable mode/target keys is not advertised.
+    var canControlFans: Bool { Self.hasControllableFan }
 }

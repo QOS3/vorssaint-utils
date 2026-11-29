@@ -25,6 +25,19 @@ enum NotchPresentationProbe {
         return defaults
     }()
 
+    /// `--fake-notch` is a probe modifier, not a mode of its own: it keeps the
+    /// app's preferences untouched and builds the cutout from these values.
+    private static let fakeNotchDefaults: UserDefaults = {
+        let defaults = UserDefaults(suiteName: "com.vorssaint.tests.notch-fake")!
+        defaults.register(defaults: [
+            DefaultsKey.notchFakeNotch: true,
+            DefaultsKey.notchAlwaysVisible: true,
+            DefaultsKey.notchReserveMenuBarSpace: false,
+            DefaultsKey.notchFakeNotchWidth: Double(HackintoshNotchGeometryProvider.defaultCameraWidth),
+        ])
+        return defaults
+    }()
+
     /// Reduce Transparency and Increase Contrast keep the buttons solid.
     private static var quickAccessGlass: Bool {
         guard #available(macOS 26, *) else { return false }
@@ -68,6 +81,46 @@ enum NotchPresentationProbe {
         let x = box.minX + NotchLayout.shoulder(height: box.height)
         return path.contains(CGPoint(x: x, y: box.minY + 1))
             && !path.contains(CGPoint(x: x, y: box.maxY - 1))
+    }
+
+    /// The fake cutout must be a centered hanging notch that survives at rest,
+    /// yield in full screen, and leave the menu bar alone unless asked. All
+    /// checks use value geometry and isolated defaults, never a real camera.
+    private static func checkFakeNotchAtRest(screen: NSScreen, geometry: NotchGeometry) -> [String] {
+        var failures: [String] = []
+        guard let cutout = geometry.physicalCamera else {
+            return ["the fake notch has no cutout geometry at rest"]
+        }
+        if !geometry.isNotched || geometry.floats || NotchSilhouette.effective(in: fakeNotchDefaults) != .notch {
+            failures.append("fake mode did not draw a hanging notch cutout")
+        }
+        if abs(geometry.cameraWidth - HackintoshNotchGeometryProvider.defaultCameraWidth) > 0.5 {
+            failures.append("the fake cutout ignored its configured width")
+        }
+        if abs(cutout.midX - screen.frame.midX) > 0.5 || abs(cutout.height - NSStatusBar.system.thickness) > 8 {
+            failures.append("the fake cutout is not centered on the display's top edge")
+        }
+        let bare = NotchGeometry(screen: screen.frame, safeAreaTop: 0, cameraWidth: 0, silhouette: .capsule)
+        if NotchFakeNotchPolicy.keepsAtRest(geometry: bare, simulatesCutout: false,
+                                            alwaysVisible: true, hiddenAtRestInFullscreen: false, isOpen: false) {
+            failures.append("a display without a cutout must keep hiding at rest")
+        }
+        if !NotchFakeNotchPolicy.keepsAtRest(geometry: geometry, simulatesCutout: true,
+                                             alwaysVisible: true, hiddenAtRestInFullscreen: false, isOpen: false) {
+            failures.append("the fake cutout is not kept at rest while always visible is on")
+        }
+        if NotchFakeNotchPolicy.keepsAtRest(geometry: geometry, simulatesCutout: true,
+                                            alwaysVisible: false, hiddenAtRestInFullscreen: false, isOpen: false) {
+            failures.append("turning off always visible did not restore stock rest behaviour")
+        }
+        if NotchFakeNotchPolicy.keepsAtRest(geometry: geometry, simulatesCutout: true,
+                                            alwaysVisible: true, hiddenAtRestInFullscreen: true, isOpen: false) {
+            failures.append("the fake cutout must still yield in full screen")
+        }
+        if NotchFakeNotchPolicy.reservesMenuBarRoom(simulatesCutout: true, reserve: false, coversMenus: true) {
+            failures.append("the fake notch reserved menu-bar space by default")
+        }
+        return failures
     }
 
     /// Native host contracts run with transparent panels. A second geometry
@@ -562,16 +615,28 @@ enum NotchPresentationProbe {
         // with a capsule fitted wider, taller and lower.
         let fitted = CommandLine.arguments.contains("--capsule-fit")
         let capsule = fitted || CommandLine.arguments.contains("--capsule")
-        let geometry = capsule
-            ? NotchGeometry(screen: screen.frame, safeAreaTop: 0, cameraWidth: 0, silhouette: .capsule,
-                            capsuleFit: fitted ? NotchCapsuleFit(width: 20, height: 6, drop: 8) : .zero)
-            : NotchGeometry(screen: screen.frame, safeAreaTop: screen.safeAreaInsets.top,
-                            cameraWidth: screen.safeAreaInsets.top > 0 ? 210 : 0)
+        let fakeNotch = CommandLine.arguments.contains("--fake-notch")
+        let geometry: NotchGeometry
+        if fakeNotch {
+            let input = NotchDisplayGeometryInput(frame: screen.frame, safeAreaTop: 0,
+                                                  auxiliaryTopLeft: nil, auxiliaryTopRight: nil,
+                                                  menuBarHeight: NSStatusBar.system.thickness,
+                                                  backingScaleFactor: screen.backingScaleFactor,
+                                                  builtIn: true, displayID: screen.notchDisplayID)
+            geometry = HackintoshNotchGeometryProvider().geometry(for: input, defaults: fakeNotchDefaults)
+        } else if capsule {
+            geometry = NotchGeometry(screen: screen.frame, safeAreaTop: 0, cameraWidth: 0, silhouette: .capsule,
+                                     capsuleFit: fitted ? NotchCapsuleFit(width: 20, height: 6, drop: 8) : .zero)
+        } else {
+            geometry = NotchGeometry(screen: screen.frame, safeAreaTop: screen.safeAreaInsets.top,
+                                     cameraWidth: screen.safeAreaInsets.top > 0 ? 210 : 0)
+        }
         let host = NotchWindowHost(content: AnyView(Color.clear), geometry: geometry, size: geometry.collapsed, background: surface)
         host.panel.alphaValue = 0
         host.panel.ignoresMouseEvents = true
         host.panel.orderFrontRegardless()
         var failures = checkHiddenReveal(screen: screen) + checkRelocation(screen: screen)
+        if fakeNotch { failures.append(contentsOf: checkFakeNotchAtRest(screen: screen, geometry: geometry)) }
         for height: CGFloat in [16, 24, 32, 64] {
             let path = NotchShape(attached: true, radius: NotchLayout.surfaceRadius(height: height))
                 .path(in: CGRect(x: 0, y: 0, width: 180, height: height)).cgPath
@@ -1251,7 +1316,7 @@ enum NotchPresentationProbe {
             }
             traveller.close()
         }
-        print("NOTCH PROBE \(failures.isEmpty ? "OK" : "FAILED") samples=\(samples) openingNativeResizes=\(openingResizes) repeatedUpdates=1000 fileDrops=\(accepted) topError=\(maxAnchorError) contentError=\(maxContentError) timerTransitions=\(timerTransitions) displayMoves=\(displayMoves)")
+        print("NOTCH PROBE \(failures.isEmpty ? "OK" : "FAILED") fake=\(fakeNotch) samples=\(samples) openingNativeResizes=\(openingResizes) repeatedUpdates=1000 fileDrops=\(accepted) topError=\(maxAnchorError) contentError=\(maxContentError) timerTransitions=\(timerTransitions) displayMoves=\(displayMoves)")
         failures.forEach { print($0) }
         exit(failures.isEmpty ? 0 : 1)
     }

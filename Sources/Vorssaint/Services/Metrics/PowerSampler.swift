@@ -47,7 +47,12 @@ final class PowerSampler {
         return (true, (installed as? Bool) != false)
     }()
 
-    private let smc: SMCClient?
+    private let smc: (any SensorClient<SMCClient.Key>)?
+    /// The Apple battery reader is the default delegate; a host whose battery
+    /// is exposed through EC/ACPI can supply its own real properties instead.
+    private let batteryProvider: (any BatteryProviding)?
+    private var effectiveBatteryProvider: any BatteryProviding { batteryProvider ?? self }
+    private let maxCapacityProvider: any MaxCapacityProviding
     private var systemKey: SMCClient.Key?
     private var adapterKey: SMCClient.Key?
     private var dcInRailKey: SMCClient.Key?
@@ -62,8 +67,14 @@ final class PowerSampler {
     private static let adapterPowerKey = "PDTR"
     private static let dcInRailPowerKey = "PD0R"
 
-    init(smc: SMCClient?) {
+    init(smc: (any SensorClient<SMCClient.Key>)?,
+         batteryProvider: (any BatteryProviding)? = nil,
+         maxCapacityProvider: any MaxCapacityProviding = MaxCapacityProbe.shared) {
         self.smc = smc
+        self.maxCapacityProvider = maxCapacityProvider
+        // nil means use this class's own AppleSmartBattery reader, so real Macs
+        // keep the exact path they had before the seam existed.
+        self.batteryProvider = batteryProvider
     }
 
     deinit {
@@ -92,7 +103,7 @@ final class PowerSampler {
             }
         }
 
-        let props = batteryProperties()
+        let props = effectiveBatteryProvider.batteryStateProperties()
         if let props {
             reading.externalConnected = (props["ExternalConnected"] as? Bool) ?? false
             if let adapter = props["AdapterDetails"] as? [String: Any],
@@ -100,13 +111,16 @@ final class PowerSampler {
                 reading.adapterMaxWatts = Double(rated)
             }
         }
-        if Self.hasInternalBattery, let props {
+        if effectiveBatteryProvider.batteryInstalled, let props {
             reading.hasBattery = true
             reading.isCharging = (props["IsCharging"] as? Bool) ?? false
-            reading.timeRemainingSeconds = BatteryTimeSupport.remainingSeconds(
-                timeToEmptyMinutes: timeToEmptyMinutes(),
-                externalConnected: reading.externalConnected,
-                isCharging: reading.isCharging)
+            // A provider with a real estimate wins; otherwise the established
+            // IOPS estimate stands. Nothing is invented when either is absent.
+            reading.timeRemainingSeconds = effectiveBatteryProvider.estimatedTimeRemaining()
+                ?? BatteryTimeSupport.remainingSeconds(
+                    timeToEmptyMinutes: timeToEmptyMinutes(),
+                    externalConnected: reading.externalConnected,
+                    isCharging: reading.isCharging)
 
             let voltageMv = (props["Voltage"] as? Int) ?? 0
             let amperageMa = (props["Amperage"] as? Int) ?? (props["InstantAmperage"] as? Int) ?? 0
@@ -135,8 +149,8 @@ final class PowerSampler {
             // (a smoothed value no raw ratio reproduces). Cached + off the hot path;
             // the ratio above stands in until the first reading lands or when macOS
             // doesn't expose the field.
-            MaxCapacityProbe.shared.refreshIfStale()
-            if let exact = MaxCapacityProbe.shared.percent {
+            maxCapacityProvider.refreshIfStale()
+            if let exact = maxCapacityProvider.percent {
                 reading.healthPercent = Double(exact)
             }
         }
@@ -159,7 +173,7 @@ final class PowerSampler {
         return watts
     }
 
-    private func batteryProperties() -> [String: Any]? {
+    fileprivate func batteryProperties() -> [String: Any]? {
         let service = resolvedBatteryService()
         guard service != 0 else { return nil }
 
@@ -225,4 +239,12 @@ final class PowerSampler {
                                                      IOServiceMatching("AppleSmartBattery"))
         return batteryService
     }
+}
+
+/// The shipped AppleSmartBattery path stays the default `BatteryProviding`
+/// delegate. A different host can replace it without touching `sample()`.
+extension PowerSampler: BatteryProviding {
+    var batteryInstalled: Bool { Self.hasInternalBattery }
+
+    func batteryStateProperties() -> [String: Any]? { batteryProperties() }
 }

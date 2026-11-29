@@ -22,9 +22,80 @@ struct CachedSensorReading {
     var missedSamples: Int
 }
 
+/// Which sensor keys carry a real temperature on this host. A mapping names
+/// keys only — it never supplies a reading, and a key that does not exist on
+/// the machine simply yields no value.
+protocol TemperatureKeyMapping {
+    func isCPUTemperatureKey(_ key: String, platform: CPUTemperaturePlatform) -> Bool
+    func isCPUCoreKey(_ key: String, platform: CPUTemperaturePlatform) -> Bool
+    func hasCPUCoreSet(platform: CPUTemperaturePlatform) -> Bool
+}
+
+extension TemperatureKeyMapping {
+    /// A mapping that cannot name per-core sensors claims no core set. This is
+    /// the safe default for hosts whose sensors are package-level only.
+    func isCPUCoreKey(_ key: String, platform: CPUTemperaturePlatform) -> Bool { false }
+    func hasCPUCoreSet(platform: CPUTemperaturePlatform) -> Bool { false }
+}
+
+/// The shipped Apple Silicon maps. This is the default delegate, so real Macs
+/// keep the exact behavior they had before the mapping was injectable.
+struct AppleTemperatureKeyMapping: TemperatureKeyMapping {
+    func isCPUTemperatureKey(_ key: String, platform: CPUTemperaturePlatform) -> Bool {
+        if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }
+        return platform == .appleM3Family && key.hasPrefix("Tf")
+    }
+
+    func isCPUCoreKey(_ key: String, platform: CPUTemperaturePlatform) -> Bool {
+        switch platform {
+        case .appleM1Family:
+            return TemperatureSensorSelector.appleM1CPUCoreKeys.contains(key)
+        case .appleM2Family:
+            return TemperatureSensorSelector.appleM2CPUCoreKeys.contains(key)
+        case .appleM3Family:
+            return TemperatureSensorSelector.appleM3CPUCoreKeys.contains(key)
+        case .appleM4Family:
+            return TemperatureSensorSelector.appleM4CPUCoreKeys.contains(key)
+        case .appleM4ProFamily, .appleM4MaxFamily:
+            return TemperatureSensorSelector.appleM4ProMaxCPUCoreKeys.contains(key)
+        case .appleM5Family:
+            return TemperatureSensorSelector.appleM5CPUCoreKeys.contains(key)
+        case .unmappedAppleSilicon, .generic:
+            return false
+        }
+    }
+
+    func hasCPUCoreSet(platform: CPUTemperaturePlatform) -> Bool {
+        switch platform {
+        case .appleM1Family, .appleM2Family, .appleM3Family, .appleM4Family,
+             .appleM4ProFamily, .appleM4MaxFamily, .appleM5Family:
+            return true
+        case .unmappedAppleSilicon, .generic: return false
+        }
+    }
+}
+
+/// Intel/Hackintosh mapping. These are real SMC temperature keys used by
+/// Intel Macs and VirtualSMC's processor plugin; nothing here is fabricated.
+/// Intel hardware reports package/die sensors, not a per-core map, so the core
+/// set stays empty and readings that are not discovered remain unavailable.
+struct IntelTemperatureKeyMapping: TemperatureKeyMapping {
+    static let cpuTemperatureKeys: Set<String> = [
+        "TC0P", "TC0D", "TC0E", "TC0F", "TC0H",
+    ]
+
+    func isCPUTemperatureKey(_ key: String, platform: CPUTemperaturePlatform) -> Bool {
+        Self.cpuTemperatureKeys.contains(key)
+    }
+}
+
 enum TemperatureSensorSelector {
     static let minimumChipTemperature = 10.0
     static let modelIdentifier = sysctlString("hw.model")
+
+    /// Injectable mapping. Apple stays the default; a host with a different
+    /// sensor layout installs its own mapping before the monitor samples.
+    static var keyMapping: any TemperatureKeyMapping = AppleTemperatureKeyMapping()
 
     // The alternate M1 layout was read on a MacBook Pro 13-inch
     // (MacBookPro17,1) on macOS 27 and reported on a Mac mini (Macmini9,1,
@@ -32,27 +103,27 @@ enum TemperatureSensorSelector {
     // In contributed idle and load samples, Tp<n>a and Te<n>a tracked the
     // named pACC/eACC MTR die sensors with the same index. Keep the b, x
     // and z variants auxiliary; most read above those die sensors.
-    private static let appleM1CPUCoreKeys: Set<String> = [
+    fileprivate static let appleM1CPUCoreKeys: Set<String> = [
         "Tp09", "Tp0T",
         "Tp01", "Tp05", "Tp0D", "Tp0H",
         "Tp0L", "Tp0P", "Tp0X", "Tp0b",
         "Tp2a", "Tp3a", "Tp4a", "Tp5a", "Tp7a", "Tp8a", "Tp9a", "Te0a", "Te3a",
     ]
 
-    private static let appleM2CPUCoreKeys: Set<String> = [
+    fileprivate static let appleM2CPUCoreKeys: Set<String> = [
         "Tp1h", "Tp1t", "Tp1p", "Tp1l",
         "Tp01", "Tp05", "Tp09", "Tp0D",
         "Tp0X", "Tp0b", "Tp0f", "Tp0j",
     ]
 
-    private static let appleM3CPUCoreKeys: Set<String> = [
+    fileprivate static let appleM3CPUCoreKeys: Set<String> = [
         "Te05", "Te0L", "Te0P", "Te0S",
         "Tf04", "Tf09", "Tf0A", "Tf0B",
         "Tf0D", "Tf0E", "Tf44", "Tf49",
         "Tf4A", "Tf4B", "Tf4D", "Tf4E",
     ]
 
-    private static let appleM4CPUCoreKeys: Set<String> = [
+    fileprivate static let appleM4CPUCoreKeys: Set<String> = [
         "Te05", "Te0S", "Te09", "Te0H",
         "Tp01", "Tp05", "Tp09", "Tp0D",
         "Tp0V", "Tp0Y", "Tp0b", "Tp0e",
@@ -61,13 +132,13 @@ enum TemperatureSensorSelector {
     // Observed on M4 Pro (Mac16,8) and M4 Max (Mac16,5, 10P + 4E).
     // These are CPU regions, not a per-core map. Tex keys keep answering
     // while Tpx keys park. currentPlatform validates the Max configuration.
-    private static let appleM4ProMaxCPUCoreKeys: Set<String> = [
+    fileprivate static let appleM4ProMaxCPUCoreKeys: Set<String> = [
         "Tex0", "Tex1", "Tex2", "Tex3",
         "Tpx0", "Tpx1", "Tpx2", "Tpx3", "Tpx4", "Tpx5",
         "Tpx8", "Tpx9", "TpxA", "TpxB", "TpxC", "TpxD",
     ]
 
-    private static let appleM5CPUCoreKeys: Set<String> = [
+    fileprivate static let appleM5CPUCoreKeys: Set<String> = [
         "Tp00", "Tp04", "Tp08", "Tp0C",
         "Tp0G", "Tp0K",
         "Tp0O", "Tp0R", "Tp0U", "Tp0X",
@@ -152,37 +223,16 @@ enum TemperatureSensorSelector {
     }
 
     static func hasCPUCoreSet(platform: CPUTemperaturePlatform) -> Bool {
-        switch platform {
-        case .appleM1Family, .appleM2Family, .appleM3Family, .appleM4Family,
-             .appleM4ProFamily, .appleM4MaxFamily, .appleM5Family:
-            return true
-        case .unmappedAppleSilicon, .generic: return false
-        }
+        keyMapping.hasCPUCoreSet(platform: platform)
     }
 
     static func isCPUCoreKey(_ key: String, platform: CPUTemperaturePlatform) -> Bool {
-        switch platform {
-        case .appleM1Family:
-            return appleM1CPUCoreKeys.contains(key)
-        case .appleM2Family:
-            return appleM2CPUCoreKeys.contains(key)
-        case .appleM3Family:
-            return appleM3CPUCoreKeys.contains(key)
-        case .appleM4Family:
-            return appleM4CPUCoreKeys.contains(key)
-        case .appleM4ProFamily, .appleM4MaxFamily:
-            return appleM4ProMaxCPUCoreKeys.contains(key)
-        case .appleM5Family:
-            return appleM5CPUCoreKeys.contains(key)
-        case .unmappedAppleSilicon, .generic:
-            return false
-        }
+        keyMapping.isCPUCoreKey(key, platform: platform)
     }
 
     static func isCPUTemperatureKey(_ key: String,
                                     platform: CPUTemperaturePlatform) -> Bool {
-        if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }
-        return platform == .appleM3Family && key.hasPrefix("Tf")
+        keyMapping.isCPUTemperatureKey(key, platform: platform)
     }
 
     static func stabilizedTemperature(_ reading: Double?,

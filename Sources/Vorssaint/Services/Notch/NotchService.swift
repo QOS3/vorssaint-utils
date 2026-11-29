@@ -4,6 +4,7 @@
 import AppKit
 import Combine
 import IOKit.ps
+import OSLog
 import SwiftUI
 
 struct NotchNotice: Equatable {
@@ -119,6 +120,8 @@ struct NotchNotice: Equatable {
 final class NotchService: ObservableObject {
     static let shared = NotchService()
     static let fullscreenVisibilityDidChange = Notification.Name("NotchFullscreenVisibilityDidChange")
+    private static let fakeNotchLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "vorssaint",
+                                              category: "notch.fake")
 
     @Published private(set) var geometry = NotchGeometry(
         screen: CGRect(x: 0, y: 0, width: 1440, height: 900), safeAreaTop: 0, cameraWidth: 0)
@@ -476,9 +479,11 @@ final class NotchService: ObservableObject {
     }
 
     /// A simulated cutout covers no camera, so in full screen it stays out
-    /// of the picture until the configured hover or a shortcut opens it.
+    /// of the picture until the configured hover or a shortcut opens it. A
+    /// synthesized cutout still counts as simulated here, even though its
+    /// geometry is notched; the full-screen preferences stay opt-in.
     private var hiddenAtRestInFullscreen: Bool {
-        fullscreenCompact && !geometry.isNotched
+        fullscreenCompact && (!geometry.isNotched || geometryProvider.simulatesCutout)
     }
 
     /// Full-screen hover is opt-in independently of the opening mode used
@@ -2718,7 +2723,12 @@ final class NotchService: ObservableObject {
             return
         }
         let open = expanded || peeking || notice != nil || dragPlaceholder || captureControls != nil
-        guard open || (!hiddenAtRestInFullscreen && (geometry.isNotched || geometry.compactSideRoom != nil)) else {
+        guard NotchFakeNotchPolicy.keepsAtRest(
+            geometry: geometry,
+            simulatesCutout: geometryProvider.simulatesCutout,
+            alwaysVisible: UserDefaults.standard.bool(forKey: DefaultsKey.notchAlwaysVisible),
+            hiddenAtRestInFullscreen: hiddenAtRestInFullscreen,
+            isOpen: open) else {
             finishMusicDeparture()
             presentedMusic = nil
             if heldMusic != nil { heldMusic = nil }
@@ -3484,8 +3494,14 @@ final class NotchService: ObservableObject {
         // rest. Otherwise its visibility follows AX menu measurements, which
         // can change just because focus moves to another app or display.
         // A display without a menu bar, beside the main one when displays
-        // share Spaces, has no menus to leave room for either.
-        if running, !suspended, NotchSupport.coversMenus() || !displayHasMenuBar {
+        // share Spaces, has no menus to leave room for either. A fake cutout
+        // overlays by default: reserving its menu-bar room is opt-in until a
+        // clean reservation is provable, and stock Macs keep cover-menus.
+        let reserve = NotchFakeNotchPolicy.reservesMenuBarRoom(
+            simulatesCutout: geometryProvider.simulatesCutout,
+            reserve: UserDefaults.standard.bool(forKey: DefaultsKey.notchReserveMenuBarSpace),
+            coversMenus: NotchSupport.coversMenus())
+        if running, !suspended, !reserve || !displayHasMenuBar {
             // Nothing to measure: the island keeps the room an empty bar
             // would leave it, over whatever menus and status items are there.
             stopMenuSpaceMonitoring()
@@ -3586,6 +3602,15 @@ final class NotchService: ObservableObject {
     /// built-in screen while it keeps running.
     private static let hasLid = BrightnessService.lidClosed() != nil
 
+    /// The fake-notch preference is the only switch between a synthesized
+    /// cutout and the AppKit geometry real Macs use. Both providers are
+    /// stateless, so taking one per layout pass is cheap.
+    private var geometryProvider: any NotchGeometryProviding {
+        UserDefaults.standard.bool(forKey: DefaultsKey.notchFakeNotch)
+            ? HackintoshNotchGeometryProvider()
+            : DefaultNotchGeometryProvider()
+    }
+
     private var displayPreference: NotchDisplay {
         NotchDisplay(rawValue: UserDefaults.standard.string(forKey: DefaultsKey.notchDisplay) ?? "") ?? .automatic
     }
@@ -3593,9 +3618,13 @@ final class NotchService: ObservableObject {
     /// The displays as the choice of display reads them: which are built in,
     /// which have a camera housing, and which one has the menu bar.
     private static func displayLayout(_ screens: [NSScreen]) -> (builtIn: [Bool], notched: [Bool], main: Int) {
-        (screens.map { CGDisplayIsBuiltin($0.notchDisplayID) != 0 },
-         screens.map { $0.safeAreaInsets.top > 0 },
-         screens.firstIndex(where: { $0 === NSScreen.withMenuBar }) ?? 0)
+        let fakeNotch = UserDefaults.standard.bool(forKey: DefaultsKey.notchFakeNotch)
+        let builtIn = screens.map { CGDisplayIsBuiltin($0.notchDisplayID) != 0 }
+        // In fake mode the built-in panel counts as notched for display choice,
+        // so `.automatic` lands on the one display that gets a cutout even when
+        // another screen owns the menu bar.
+        let notched = screens.enumerated().map { $0.element.safeAreaInsets.top > 0 || (fakeNotch && builtIn[$0.offset]) }
+        return (builtIn, notched, screens.firstIndex(where: { $0 === NSScreen.withMenuBar }) ?? 0)
     }
 
     private func screenIndex(in screens: [NSScreen]) -> Int? {
@@ -3655,7 +3684,16 @@ final class NotchService: ObservableObject {
         if next != geometry { menuSpaceGeneration += 1; geometry = next }
         // A new camera or bar, such as a notch fit being adjusted, measures the
         // menus again at once rather than leaving the wings off until the timer.
-        if !sameMenuBar { readMenuSpace() }
+        if !sameMenuBar {
+            if geometryProvider.simulatesCutout {
+                let reserve = NotchFakeNotchPolicy.reservesMenuBarRoom(
+                    simulatesCutout: true,
+                    reserve: UserDefaults.standard.bool(forKey: DefaultsKey.notchReserveMenuBarSpace),
+                    coversMenus: NotchSupport.coversMenus())
+                Self.fakeNotchLog.info("fake notch: \(self.geometry.cameraWidth, privacy: .public) pt cutout centered on the built-in display; menu bar \(reserve ? "room reserved" : "overlaid", privacy: .public)")
+            }
+            readMenuSpace()
+        }
         if windowHost == nil {
             windowHost = NotchWindowHost(content: AnyView(NotchView(service: self)), geometry: geometry, size: surfaceSize,
                                         background: { AnyView(NotchWindowBackground(presentation: $0)) },
@@ -3685,24 +3723,19 @@ final class NotchService: ObservableObject {
 
     /// The island's geometry on a display, before its menus are measured.
     private func baseGeometry(for screen: NSScreen) -> NotchGeometry {
-        let cameraWidth: CGFloat
-        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            cameraWidth = max(0, right.minX - left.maxX)
-        } else { cameraWidth = 0 }
-        return NotchGeometry(screen: screen.frame, safeAreaTop: screen.safeAreaInsets.top,
-                             cameraWidth: cameraWidth, physicalCameraX: screen.auxiliaryTopLeftArea?.maxX,
-                             layout: NotchSize(rawValue: UserDefaults.standard.string(forKey: DefaultsKey.notchSize) ?? "") ?? .spacious,
-                             menuBarHeight: menuBarMeasurements.height(
-                                displayID: screen.notchDisplayID, frame: screen.frame,
-                                visibleTop: screen.visibleFrame.maxY, scale: screen.backingScaleFactor,
-                                statusBarThickness: NSStatusBar.system.thickness),
-                             customWidth: UserDefaults.standard.double(forKey: DefaultsKey.notchCustomWidth),
-                             customHeight: UserDefaults.standard.double(forKey: DefaultsKey.notchCustomHeight),
-                             cameraFit: NotchCameraFit.current(), silhouette: NotchSilhouette.current(),
-                             capsuleFit: NotchCapsuleFit.current(),
-                             hideMenuBarGap: UserDefaults.standard.bool(forKey: DefaultsKey.notchHideMenuBarGap),
-                             outline: UserDefaults.standard.bool(forKey: DefaultsKey.notchOutlineEnabled),
-                             barEdge: 1 / max(1, screen.backingScaleFactor))
+        let input = NotchDisplayGeometryInput(
+            frame: screen.frame,
+            safeAreaTop: screen.safeAreaInsets.top,
+            auxiliaryTopLeft: screen.auxiliaryTopLeftArea,
+            auxiliaryTopRight: screen.auxiliaryTopRightArea,
+            menuBarHeight: menuBarMeasurements.height(
+                displayID: screen.notchDisplayID, frame: screen.frame,
+                visibleTop: screen.visibleFrame.maxY, scale: screen.backingScaleFactor,
+                statusBarThickness: NSStatusBar.system.thickness),
+            backingScaleFactor: screen.backingScaleFactor,
+            builtIn: CGDisplayIsBuiltin(screen.notchDisplayID) != 0,
+            displayID: screen.notchDisplayID)
+        return geometryProvider.geometry(for: input, defaults: .standard)
     }
 
     private func updateFullscreenVisibility(displayID: CGDirectDisplayID) {

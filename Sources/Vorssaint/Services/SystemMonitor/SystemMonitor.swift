@@ -138,6 +138,13 @@ struct SystemMonitorPanelNeeds: Equatable {
 final class SystemMonitor: ObservableObject {
     static let shared = SystemMonitor()
 
+    /// The default delegate is the Apple SMC client. A host with another
+    /// transport installs its factory before the monitor first opens a client.
+    static var sensorClientFactory: () -> (any SensorClient<SMCClient.Key>)? = {
+        guard let client = SMCClient() else { return nil }
+        return client
+    }
+
     @Published private(set) var snapshot = SystemSnapshot()
 
     private let queue = DispatchQueue(label: "com.vorssaint.utils.system-monitor", qos: .utility)
@@ -156,8 +163,8 @@ final class SystemMonitor: ObservableObject {
     private var pendingRefreshForcing: Set<MonitorSamplingKind> = []
     private var suppressGPUReadsUntil: TimeInterval = 0
 
-    // SMC sensors
-    private var smc: SMCClient?
+    // SMC sensors. The transport is injectable; SMC remains the default.
+    private var smc: (any SensorClient<SMCClient.Key>)?
     private var smcTried = false
     private var cpuKeys: [SMCClient.Key] = []
     /// The platform's known CPU core sensors (what the displayed value is
@@ -1053,7 +1060,7 @@ final class SystemMonitor: ObservableObject {
                                  needFanSpeed: Bool) {
         if needSMC, !smcTried {
             smcTried = true
-            smc = SMCClient()
+            smc = Self.sensorClientFactory()
             cpuTemperaturePlatform = TemperatureSensorSelector.currentPlatform()
             powerSampler = PowerSampler(smc: smc)
         }
@@ -1094,13 +1101,12 @@ final class SystemMonitor: ObservableObject {
     }
 
     static let fanTelemetryCount: Int = {
-        guard let client = SMCClient(),
+        guard let client = SystemMonitor.sensorClientFactory(),
               let countKey = client.key(named: "FNum"),
               let countValue = client.readValue(countKey),
               let count = FanControlPolicy.fanCount(from: countValue) else { return 0 }
         let readings = (0..<count).map { index -> Double? in
-            guard let key = client.key(named: "F\(index)Ac") else { return nil }
-            return client.readValue(key)
+            client.readValue(named: "F\(index)Ac")
         }
         guard FanControlPolicy.telemetryReadings(expectedCount: count,
                                                  readings: readings) != nil else { return 0 }

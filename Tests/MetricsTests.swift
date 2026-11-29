@@ -22,6 +22,7 @@ struct MetricsTests {
                 SystemMonitorCPUTests.run(suite)
                 SystemMonitorPlanTests.run(suite)
                 SystemSectionBreakdownTests.run(suite)
+                HardwareAdapterSeamTests.run(suite)
             }),
             ("clipboard", {
                 ClipboardFeatureTests.run(suite)
@@ -134,6 +135,7 @@ struct MetricsTests {
                 NotchVolumeKeyTests.run(suite)
                 NotchSettingsTabRowTests.run(suite)
                 NotchPresentationProbeArgumentTests.run(suite)
+                NotchFakeNotchTests.run(suite)
             }),
             ("switcher-model", { SwitcherModelFeatureTests.run(suite) }),
             ("agents", { NotchAgentTests.run(suite) }),
