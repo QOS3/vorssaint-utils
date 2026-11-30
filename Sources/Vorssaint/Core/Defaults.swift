@@ -1584,7 +1584,7 @@ enum Defaults {
         DefaultsKey.notchDisplay: NotchDisplay.automatic.rawValue,
         DefaultsKey.notchSilhouette: NotchSilhouette.capsule.rawValue,
         DefaultsKey.notchFakeNotch: false,
-        DefaultsKey.notchFakeNotchWidth: 180.0,
+        DefaultsKey.notchFakeNotchWidth: 200.0,
         DefaultsKey.notchAlwaysVisible: true,
         DefaultsKey.notchReserveMenuBarSpace: false,
         DefaultsKey.notchCapsuleFitWidth: 0.0,

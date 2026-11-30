@@ -48,7 +48,7 @@ enum NotchFakeNotchTests {
         suite.expect(Defaults.registeredDefaults[DefaultsKey.notchFakeNotch] as? Bool == false
                  && Defaults.registeredDefaults[DefaultsKey.notchAlwaysVisible] as? Bool == true
                  && Defaults.registeredDefaults[DefaultsKey.notchReserveMenuBarSpace] as? Bool == false
-                 && Defaults.registeredDefaults[DefaultsKey.notchFakeNotchWidth] as? Double == 180
+                 && Defaults.registeredDefaults[DefaultsKey.notchFakeNotchWidth] as? Double == 200
                  && Defaults.registeredDefaults[DefaultsKey.notchSilhouette] as? String == NotchSilhouette.capsule.rawValue,
                      "fake notch is off, always visible is on, reservation is off, and real Macs keep the capsule default")
         let english = FeatureStrings.notch(.enUS)
@@ -78,9 +78,9 @@ enum NotchFakeNotchTests {
             suite.expect(provider.simulatesCutout, "the Hackintosh provider declares its cutout simulated")
             let cutout = provider.geometry(for: input(), defaults: defaults)
             suite.expect(cutout.isNotched && !cutout.floats
-                     && abs(cutout.cameraWidth - 180) < 0.5
+                     && abs(cutout.cameraWidth - 200) < 0.5
                      && abs((cutout.physicalCamera?.midX ?? 0) - screen.midX) < 0.5
-                     && abs(cutout.cameraHeight - 24) < 0.5,
+                     && abs(cutout.cameraHeight - 28) < 0.5,
                          "the fake cutout hangs from the menu bar, centered on the built-in display")
             suite.expect(NotchSilhouette.effective(in: defaults) == .notch,
                          "fake mode picks the notch silhouette without changing the saved capsule default")
@@ -90,7 +90,7 @@ enum NotchFakeNotchTests {
             let housing = provider.geometry(for: input(left: CGRect(x: 600, y: 876, width: 20, height: 24),
                                                        right: CGRect(x: 820, y: 876, width: 20, height: 24)),
                                             defaults: defaults)
-            suite.expect(abs(housing.cameraWidth - 180) < 0.5,
+            suite.expect(abs(housing.cameraWidth - 200) < 0.5,
                          "fake geometry never derives a camera from reported display areas")
         }
 
@@ -104,7 +104,7 @@ enum NotchFakeNotchTests {
         }
         withDefaults([DefaultsKey.notchFakeNotchWidth: 0.0]) { defaults in
             let fallback = HackintoshNotchGeometryProvider().geometry(for: input(), defaults: defaults)
-            suite.expect(abs(fallback.cameraWidth - 180) < 0.5, "a missing or zero width falls back to 180")
+            suite.expect(abs(fallback.cameraWidth - 200) < 0.5, "a missing or zero width falls back to 200")
         }
 
         let flat = NotchGeometry(screen: screen, safeAreaTop: 0, cameraWidth: 0, silhouette: .capsule)

@@ -2293,7 +2293,7 @@ struct NotchGeometry: Equatable {
         self.layout = layout
         self.customWidth = NotchSize.clamped(customWidth, to: NotchSize.widthRange, fallback: NotchSize.defaultWidth)
         self.customHeight = NotchSize.clamped(customHeight, to: NotchSize.heightRange, fallback: NotchSize.defaultHeight)
-        let barHeight = menuBarHeight.isFinite ? min(64, max(16, menuBarHeight)) : 24
+        let barHeight = menuBarHeight.isFinite ? min(64, max(28, menuBarHeight)) : 32
         isNotched = safeAreaTop.isFinite && safeAreaTop > 0 && cameraWidth.isFinite && cameraWidth > 0
         physicalCamera = isNotched ? CGRect(x: physicalCameraX ?? (screen.midX - cameraWidth / 2),
                                            y: screen.maxY - safeAreaTop, width: cameraWidth, height: safeAreaTop) : nil
@@ -2900,7 +2900,7 @@ struct DefaultNotchGeometryProvider: NotchGeometryProviding {
 /// a cutout.
 struct HackintoshNotchGeometryProvider: NotchGeometryProviding {
     /// Width used when the preference is absent, zero or out of range.
-    static let defaultCameraWidth: CGFloat = 180
+    static let defaultCameraWidth: CGFloat = 200
     static let cameraWidthRange: ClosedRange<Double> = 60...320
 
     var simulatesCutout: Bool { true }
@@ -2915,7 +2915,7 @@ struct HackintoshNotchGeometryProvider: NotchGeometryProviding {
         // The island's own menu-bar height becomes the cutout's safe area. It
         // does not reserve space in the real menu bar: overlap is a separate
         // policy, off by default until a clean reservation can be proven.
-        let bar = input.menuBarHeight.isFinite ? min(64, max(16, input.menuBarHeight)) : 24
+        let bar = input.menuBarHeight.isFinite ? min(64, max(28, input.menuBarHeight)) : 32
         return NotchGeometry(screen: input.frame, safeAreaTop: bar, cameraWidth: width,
                              physicalCameraX: input.frame.midX - width / 2,
                              layout: NotchSize(rawValue: defaults.string(forKey: DefaultsKey.notchSize) ?? "") ?? .spacious,
